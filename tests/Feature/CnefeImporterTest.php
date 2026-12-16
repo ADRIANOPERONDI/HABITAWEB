@@ -4,6 +4,7 @@ namespace Tests\Feature;
 
 use App\Libraries\Geo\Cnefe\CnefeImporter;
 use App\Models\GeoMunicipioModel;
+use CodeIgniter\Test\StreamFilterTrait;
 use Config\Services;
 use Tests\Support\HabitawebTestCase;
 
@@ -19,6 +20,8 @@ use Tests\Support\HabitawebTestCase;
  */
 final class CnefeImporterTest extends HabitawebTestCase
 {
+    use StreamFilterTrait;
+
     private const FIXTURE = SUPPORTPATH . 'fixtures/cnefe/4217204_SAO_MIGUEL_DO_OESTE.zip';
 
     /** @var list<string> */
@@ -190,6 +193,48 @@ final class CnefeImporterTest extends HabitawebTestCase
         $this->assertSame(GeoMunicipioModel::STATUS_ERRO, $this->municipio()->status);
     }
 
+    /**
+     * Dentro de uma transação o CodeIgniter NÃO lança quando uma query falha:
+     * devolve false e marca transStatus. Sem conferir isso, um INSERT recusado
+     * pelo banco (disco cheio, conexão caída, constraint) era relatado como
+     * "N endereços importados" com a tabela vazia.
+     *
+     * A constraint abaixo é só o jeito de fazer o INSERT falhar com o DELETE
+     * anterior passando; DDL é transacional no Postgres e some no rollback.
+     */
+    public function testFalhaAoGravarNaoERelatadaComoSucesso(): void
+    {
+        db_connect()->query('ALTER TABLE geo_enderecos ADD CONSTRAINT ck_teste_falha CHECK (latitude > 0)');
+
+        $resultado = (new CnefeImporter())->importarArquivo('São Miguel do Oeste', 'SC', self::FIXTURE);
+
+        $this->assertFalse($resultado['ok'], 'importação que não gravou nada foi relatada como sucesso');
+        $this->assertSame(GeoMunicipioModel::STATUS_ERRO, $resultado['status']);
+        $this->assertSame(0, $resultado['total']);
+    }
+
+    /**
+     * transStatus é uma flag da CONEXÃO e o rollback não a limpa. No modo
+     * --pendentes várias cidades passam pelo mesmo processo: a falha de uma
+     * não pode fazer a seguinte, que gravou tudo certo, ser dada como erro.
+     */
+    public function testFalhaAnteriorNaConexaoNaoContaminaAProximaImportacao(): void
+    {
+        $db = db_connect();
+        $db->transBegin();
+        $db->query('SELECT * FROM tabela_que_nao_existe_de_proposito');
+        // A query quebrada aborta a transação do Postgres: volta ao ponto
+        // anterior para o teste poder continuar usando a conexão.
+        $db->transRollback();
+        $db->query('ROLLBACK');
+        $db->query('BEGIN');
+        $this->assertFalse($db->transStatus(), 'pré-condição: a flag ficou grudada na conexão');
+
+        $resultado = (new CnefeImporter())->importarArquivo('São Miguel do Oeste', 'SC', self::FIXTURE);
+
+        $this->assertTrue($resultado['ok'], $resultado['mensagem']);
+    }
+
     public function testImportacaoEmAndamentoNaoEAtropelada(): void
     {
         $municipios = new GeoMunicipioModel();
@@ -309,6 +354,24 @@ final class CnefeImporterTest extends HabitawebTestCase
         command('geo:importar-enderecos --pendentes');
 
         $this->assertSame(GeoMunicipioModel::STATUS_IMPORTADO, $this->municipio()->status);
+    }
+
+    /**
+     * Deploy sem `migrate`: o comando quebrava com "Call to a member function
+     * getFirstRow() on bool", que não diz a ninguém o que fazer.
+     */
+    public function testComandoAvisaQuandoFaltaRodarAsMigrations(): void
+    {
+        $db = db_connect();
+        $db->query('ALTER TABLE geo_enderecos RENAME TO geo_enderecos_ausente');
+        $db->query('ALTER TABLE geo_municipios RENAME TO geo_municipios_ausente');
+
+        command('geo:importar-enderecos --cidade "São Miguel do Oeste" --uf SC');
+        command('geo:importar-enderecos --pendentes');
+
+        $saida = $this->getStreamFilterBuffer();
+        $this->assertStringContainsString('php spark migrate', $saida);
+        $this->assertStringNotContainsString('getFirstRow', $saida);
     }
 
     public function testComandoSemCidadeNemPendentesNaoFazNada(): void

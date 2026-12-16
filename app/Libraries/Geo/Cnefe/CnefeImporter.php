@@ -163,6 +163,10 @@ class CnefeImporter
             throw new \RuntimeException('Não foi possível abrir o zip do IBGE.');
         }
 
+        // transStatus é uma flag da CONEXÃO e o rollback não a limpa: no modo
+        // --pendentes várias cidades passam por este mesmo processo, e a falha
+        // de uma faria a seguinte ser dada como erro com tudo gravado certo.
+        $this->db->resetTransStatus();
         $this->db->transBegin();
 
         try {
@@ -197,6 +201,7 @@ class CnefeImporter
 
                 if (count($lote) >= self::LOTE) {
                     $this->db->table('geo_enderecos')->insertBatch($lote);
+                    $this->exigirGravacao();
                     $total += count($lote);
                     $lote = [];
                 }
@@ -206,6 +211,8 @@ class CnefeImporter
                 $this->db->table('geo_enderecos')->insertBatch($lote);
                 $total += count($lote);
             }
+
+            $this->exigirGravacao();
 
             fclose($stream);
 
@@ -227,6 +234,7 @@ class CnefeImporter
             }
 
             $this->db->table('geo_municipios')->where('id', $municipio->id)->update($dados);
+            $this->exigirGravacao();
             $this->db->transCommit();
         } catch (\Throwable $e) {
             $this->db->transRollback();
@@ -237,6 +245,24 @@ class CnefeImporter
         }
 
         return $this->resposta(true, GeoMunicipioModel::STATUS_IMPORTADO, $total, $total . ' endereços importados.');
+    }
+
+    /**
+     * Dentro de uma transação o CodeIgniter NÃO lança quando uma query falha
+     * (nem com DBDebug ligado): devolve false e marca transStatus. Sem esta
+     * conferência, um INSERT recusado pelo banco — disco cheio, conexão caída
+     * — terminava em "N endereços importados" com a tabela vazia e a cidade
+     * presa em `importando`.
+     */
+    private function exigirGravacao(): void
+    {
+        if ($this->db->transStatus() === false) {
+            $erro = $this->db->error();
+
+            throw new \RuntimeException(
+                'O banco recusou a gravação dos endereços' . (($erro['message'] ?? '') !== '' ? ': ' . $erro['message'] : '.')
+            );
+        }
     }
 
     /**
