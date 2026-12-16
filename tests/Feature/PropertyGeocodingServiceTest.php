@@ -159,6 +159,47 @@ final class PropertyGeocodingServiceTest extends HabitawebTestCase
         $this->assertIntacto($outraUf);
     }
 
+    /**
+     * Em produção o banco roda com DBDebug desligado: um UPDATE recusado
+     * devolve false em vez de lançar. Contar isso como "atualizado" faria o
+     * comando dizer que reposicionou imóveis que continuam no mesmo lugar.
+     *
+     * A constraint é só o jeito de fazer o UPDATE falhar; some no rollback.
+     */
+    public function testGravacaoRecusadaPeloBancoNaoContaComoAtualizado(): void
+    {
+        $id = $this->criarImovel(['geo_precisao' => 'cidade']);
+        db_connect()->query("ALTER TABLE properties ADD CONSTRAINT ck_teste_falha CHECK (geo_precisao <> 'esquina')");
+
+        $totais = $this->reprocessar();
+
+        $this->assertSame(0, $totais['atualizados']);
+        $this->assertSame(1, $totais['falhas']);
+    }
+
+    /** A imobiliária arrastou o pino entre a seleção e a gravação: não é "atualizado". */
+    public function testPinoArrastadoNoMeioDoLoteNaoContaComoAtualizado(): void
+    {
+        $id      = $this->criarImovel(['geo_precisao' => 'cidade']);
+        $imoveis = db_connect()->table('properties')
+            ->select('id, rua, numero, bairro, cidade, estado, latitude, longitude, geo_precisao')
+            ->where('id', $id)->get()->getResult();
+
+        db_connect()->table('properties')->where('id', $id)->update(['coordenadas_manuais' => true]);
+
+        $geocoder = new class () implements GeocoderInterface {
+            public function geocode(array $endereco): ?array
+            {
+                return ['lat' => -26.7260520, 'lng' => -53.5240460, 'precisao' => 'esquina'];
+            }
+        };
+        $totais = (new PropertyGeocodingService($geocoder))->geocodificar($imoveis);
+
+        $this->assertSame(0, $totais['atualizados']);
+        $this->assertSame(0, $totais['falhas']);
+        $this->assertIntacto($id);
+    }
+
     /** O importador conhece a cidade pela chave sem caixa nem acento. */
     public function testCidadeCasaSemCaixaNemAcento(): void
     {

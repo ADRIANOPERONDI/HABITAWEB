@@ -23,6 +23,7 @@ class PropertyGeocodingService
     public const ATUALIZADO    = 'atualizado';
     public const INALTERADO    = 'inalterado';
     public const SEM_RESULTADO = 'sem-resultado';
+    public const FALHA         = 'falha';
 
     private GeocoderInterface $geocoder;
 
@@ -40,11 +41,11 @@ class PropertyGeocodingService
      * @param callable(object, string, ?array): void|null $aoProcessar chamado a cada imóvel com o
      *                                  desfecho (constantes acima) e a coordenada nova, se houve
      *
-     * @return array{atualizados: int, inalterados: int, sem_resultado: int}
+     * @return array{atualizados: int, inalterados: int, sem_resultado: int, falhas: int}
      */
     public function geocodificar(iterable $imoveis, ?callable $aoProcessar = null): array
     {
-        $totais = ['atualizados' => 0, 'inalterados' => 0, 'sem_resultado' => 0];
+        $totais = ['atualizados' => 0, 'inalterados' => 0, 'sem_resultado' => 0, 'falhas' => 0];
 
         foreach ($imoveis as $imovel) {
             $coordenadas = $this->geocoder->geocode([
@@ -76,7 +77,7 @@ class PropertyGeocodingService
 
             // `coordenadas_manuais = false` de novo aqui: a imobiliária pode ter
             // arrastado o pino entre a seleção e esta linha.
-            $this->db->table('properties')
+            $gravou = $this->db->table('properties')
                 ->where('id', $imovel->id)
                 ->where('coordenadas_manuais', false)
                 ->update([
@@ -84,6 +85,25 @@ class PropertyGeocodingService
                     'longitude'    => $coordenadas['lng'],
                     'geo_precisao' => $precisao,
                 ]);
+
+            // Em produção o banco roda com DBDebug desligado: UPDATE recusado
+            // devolve false em vez de lançar. Sem olhar o retorno, o comando
+            // dizia "atualizado" para imóvel que continuava no mesmo lugar.
+            if ($gravou === false) {
+                $totais['falhas']++;
+                log_message('error', '[PropertyGeocodingService] Falha ao gravar a coordenada do imóvel ' . $imovel->id . '.');
+                $aoProcessar && $aoProcessar($imovel, self::FALHA, null);
+
+                continue;
+            }
+
+            // Nenhuma linha afetada = o pino foi arrastado à mão no meio do lote.
+            if ($this->db->affectedRows() === 0) {
+                $totais['inalterados']++;
+                $aoProcessar && $aoProcessar($imovel, self::INALTERADO, null);
+
+                continue;
+            }
 
             // Mesma coordenada com precisão nova (linha antiga, de antes da
             // coluna existir) não é pino que mudou de lugar.
@@ -112,7 +132,7 @@ class PropertyGeocodingService
      * sobrescrevê-la num cron, sem ninguém olhando, seria perder a informação.
      * Para esses existe o lote manual, `imoveis:geocodificar --todos --dry-run`.
      *
-     * @return array{atualizados: int, inalterados: int, sem_resultado: int}
+     * @return array{atualizados: int, inalterados: int, sem_resultado: int, falhas: int}
      */
     public function reprocessarCidade(string $cidade, string $uf, int $limite = 5000): array
     {
@@ -131,7 +151,7 @@ class PropertyGeocodingService
         }
 
         if ($grafias === []) {
-            return ['atualizados' => 0, 'inalterados' => 0, 'sem_resultado' => 0];
+            return ['atualizados' => 0, 'inalterados' => 0, 'sem_resultado' => 0, 'falhas' => 0];
         }
 
         $imoveis = $this->db->table('properties')

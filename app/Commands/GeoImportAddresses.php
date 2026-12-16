@@ -135,6 +135,10 @@ class GeoImportAddresses extends BaseCommand
             $totais['inalterados'],
             $totais['sem_resultado'],
         ));
+
+        if ($totais['falhas'] > 0) {
+            CLI::error(sprintf('  %d imóvel(is) com falha ao gravar a coordenada — ver writable/logs.', $totais['falhas']));
+        }
     }
 
     /**

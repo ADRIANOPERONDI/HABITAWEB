@@ -267,6 +267,12 @@ class GeocodeProperties extends BaseCommand
                     return;
                 }
 
+                if ($desfecho === PropertyGeocodingService::FALHA) {
+                    CLI::write(sprintf('  #%-6s %-14s FALHA ao gravar (ver o log)', $imovel->id, $motivo), 'red');
+
+                    return;
+                }
+
                 if ($desfecho !== PropertyGeocodingService::ATUALIZADO) {
                     return;
                 }
@@ -289,6 +295,10 @@ class GeocodeProperties extends BaseCommand
             "Atualizados: {$totais['atualizados']} | inalterados: {$totais['inalterados']} | sem resultado: {$totais['sem_resultado']}",
             'yellow',
         );
+
+        if ($totais['falhas'] > 0) {
+            CLI::error("{$totais['falhas']} imóvel(is) com falha ao gravar a coordenada — ver writable/logs.");
+        }
     }
 
     /**
