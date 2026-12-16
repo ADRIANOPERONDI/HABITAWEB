@@ -12,7 +12,7 @@ use Tests\Support\HabitawebTestCase;
  * O painel avisa a imobiliária de quais pinos conferir.
  *
  * A origem das integrações quase nunca manda número de porta, então cerca de
- * um terço dos imóveis fica "em algum ponto da rua". Sem o aviso, a
+ * metade dos imóveis fica "em algum ponto da rua". Sem o aviso, a
  * imobiliária não tem como saber quais são — e o único conserto possível para
  * esses é ela arrastar o pino.
  *
