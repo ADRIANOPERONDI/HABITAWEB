@@ -113,7 +113,9 @@ for (const tela of telas) {
         await expect(faixa.locator('.map-strip-card').first()).toBeInViewport();
       }
 
-      const pin = page.locator('.price-marker-pill').first();
+      // Pino de UM imóvel: o de grupo (.multi, vários imóveis no mesmo ponto)
+      // não tem um id de imóvel só e é coberto por map-grouped-pin.spec.ts.
+      const pin = page.locator('.price-marker-pill:not(.multi)').first();
       if (await pin.count()) {
         const id = (await pin.getAttribute('id'))!.replace('marker-pill-', '');
         await pin.tap();

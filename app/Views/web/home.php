@@ -250,6 +250,7 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
 <script src="<?= base_url('assets/js/map-draw-toolbar.js') ?>?v=<?= filemtime(FCPATH . 'assets/js/map-draw-toolbar.js') ?>"></script>
+<script src="<?= base_url('assets/js/map-pin-groups.js') ?>?v=<?= filemtime(FCPATH . 'assets/js/map-pin-groups.js') ?>"></script>
 <script>
 document.addEventListener('DOMContentLoaded', function() {
     const el = document.getElementById('homeMap');
@@ -276,7 +277,8 @@ document.addEventListener('DOMContentLoaded', function() {
         maxClusterRadius: 42,
         spiderfyOnMaxZoom: true,
         iconCreateFunction: function(cluster) {
-            const count = cluster.getChildCount();
+            // Imóveis, não marcadores: um pino de grupo vale pelas unidades que tem.
+            const count = HabitawebPinGroups.totalDeImoveis(cluster.getAllChildMarkers());
             const size = count > 100 ? 58 : (count > 40 ? 50 : 42);
             const sizeClass = count > 100 ? 'xlarge' : (count > 40 ? 'large' : '');
             return L.divIcon({
@@ -295,7 +297,7 @@ document.addEventListener('DOMContentLoaded', function() {
         document.querySelectorAll('.price-marker-pill.active').forEach(e => e.classList.remove('active'));
         document.querySelectorAll('.map-property-card.is-active').forEach(e => e.classList.remove('is-active'));
 
-        const pill = document.getElementById('marker-pill-' + id);
+        const pill = HabitawebPinGroups.pilula(id);
         if (pill) pill.classList.add('active');
 
         const card = document.getElementById('property-card-' + id);
@@ -305,16 +307,27 @@ document.addEventListener('DOMContentLoaded', function() {
         }
     }
 
-    const layers = pins.map(function(pin) {
-        const icon = L.divIcon({
-            className: 'custom-pin',
-            html: `<div class="price-marker-pill ${pin.is_sponsored ? 'sponsored' : ''}" id="marker-pill-${pin.id}">${pin.price}</div>`,
-            iconSize: [84, 34],
-            iconAnchor: [42, 34]
+    // Pino de grupo (várias unidades no mesmo endereço): destaca todas as
+    // fichas dele e rola até a primeira.
+    function activateGroup(ids) {
+        activateProperty(ids[0]);
+        ids.slice(1).forEach(function(id) {
+            const card = document.getElementById('property-card-' + id);
+            if (card) card.classList.add('is-active');
         });
-        const marker = L.marker([pin.lat, pin.lng], { icon });
-        markersById[pin.id] = marker;
-        marker.on('click', function() { activateProperty(pin.id); });
+    }
+
+    // Imóveis no mesmo ponto entram como UM pino com a contagem, em vez de uma
+    // pilha de preços sobrepostos (assets/js/map-pin-groups.js).
+    const layers = HabitawebPinGroups.agrupar(pins).map(function(grupo) {
+        const ids = HabitawebPinGroups.ids(grupo);
+        const icon = L.divIcon(Object.assign({
+            className: 'custom-pin',
+            html: HabitawebPinGroups.htmlDoPino(grupo)
+        }, HabitawebPinGroups.tamanhoDoPino(grupo)));
+        const marker = L.marker([grupo.lat, grupo.lng], { icon, propertyId: ids[0], propertyIds: ids });
+        ids.forEach(function(id) { markersById[id] = marker; });
+        marker.on('click', function() { activateGroup(ids); });
         return marker;
     });
     markers.addLayers(layers);
@@ -347,7 +360,7 @@ document.addEventListener('DOMContentLoaded', function() {
         card.addEventListener('mouseenter', function() {
             const id = card.getAttribute('data-id');
             document.querySelectorAll('.price-marker-pill.active').forEach(e => e.classList.remove('active'));
-            const pill = document.getElementById('marker-pill-' + id);
+            const pill = HabitawebPinGroups.pilula(id);
             if (pill) pill.classList.add('active');
         });
     });
