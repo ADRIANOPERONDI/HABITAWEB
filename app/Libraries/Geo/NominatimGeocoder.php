@@ -79,7 +79,10 @@ class NominatimGeocoder implements GeocoderInterface
             $resultado = $this->lookup($candidato['params'], $candidato['aceita']);
 
             if ($resultado !== null) {
-                return $resultado;
+                // A precisão é a do DEGRAU que respondeu, e fica fora do cache
+                // de propósito: a mesma consulta de cidade serve de último
+                // degrau para qualquer endereço dela.
+                return $resultado + ['precisao' => $candidato['precisao']];
             }
         }
 
@@ -92,7 +95,11 @@ class NominatimGeocoder implements GeocoderInterface
      * `aceita` restringe quais classes do Nominatim servem naquele degrau;
      * null = qualquer resultado serve.
      *
-     * @return list<array{params: array<string, string>, aceita: list<string>|null}>
+     * `precisao` é o que aquele degrau garante. Os de rua ficam em `rua` mesmo
+     * quando a consulta levou o número: em cidade pequena o OpenStreetMap não
+     * tem numeração de porta e devolve o ponto da rua do mesmo jeito.
+     *
+     * @return list<array{params: array<string, string>, aceita: list<string>|null, precisao: string}>
      */
     private function queries(array $endereco, string $cidade): array
     {
@@ -111,11 +118,11 @@ class NominatimGeocoder implements GeocoderInterface
         $candidatas = [];
 
         if ($rua !== '' && $numero !== '') {
-            $candidatas[] = ['params' => $local + ['street' => "{$rua} {$numero}"], 'aceita' => null];
+            $candidatas[] = ['params' => $local + ['street' => "{$rua} {$numero}"], 'aceita' => null, 'precisao' => GeoPrecisao::RUA];
         }
 
         if ($rua !== '') {
-            $candidatas[] = ['params' => $local + ['street' => $rua], 'aceita' => null];
+            $candidatas[] = ['params' => $local + ['street' => $rua], 'aceita' => null, 'precisao' => GeoPrecisao::RUA];
         }
 
         // Os mesmos dois degraus com o logradouro isolado da descrição. Vêm
@@ -126,20 +133,20 @@ class NominatimGeocoder implements GeocoderInterface
 
         if ($ruaLimpa !== '' && $ruaLimpa !== $rua) {
             if ($numero !== '') {
-                $candidatas[] = ['params' => $local + ['street' => "{$ruaLimpa} {$numero}"], 'aceita' => null];
+                $candidatas[] = ['params' => $local + ['street' => "{$ruaLimpa} {$numero}"], 'aceita' => null, 'precisao' => GeoPrecisao::RUA];
             }
 
-            $candidatas[] = ['params' => $local + ['street' => $ruaLimpa], 'aceita' => null];
+            $candidatas[] = ['params' => $local + ['street' => $ruaLimpa], 'aceita' => null, 'precisao' => GeoPrecisao::RUA];
         }
 
         if ($bairro !== '') {
             $cidadeUf     = $estado !== '' ? "{$cidade}, {$estado}" : $cidade;
             // Só bairro de verdade: sem isto o texto livre casava com a
             // primeira empresa que tivesse a palavra no nome.
-            $candidatas[] = ['params' => ['q' => "{$bairro}, {$cidadeUf}, Brazil"], 'aceita' => self::CLASSES_DE_LUGAR];
+            $candidatas[] = ['params' => ['q' => "{$bairro}, {$cidadeUf}, Brazil"], 'aceita' => self::CLASSES_DE_LUGAR, 'precisao' => GeoPrecisao::BAIRRO];
         }
 
-        $candidatas[] = ['params' => $local, 'aceita' => null];
+        $candidatas[] = ['params' => $local, 'aceita' => null, 'precisao' => GeoPrecisao::CIDADE];
 
         // Um endereço incompleto pode repetir o mesmo conjunto de parâmetros
         // entre degraus — sem isso, bateríamos o Nominatim duas vezes com a

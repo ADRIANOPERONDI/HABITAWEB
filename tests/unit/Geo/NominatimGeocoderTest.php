@@ -35,7 +35,7 @@ final class NominatimGeocoderTest extends TestCase
             'estado' => 'SC',
         ]);
 
-        $this->assertSame(['lat' => -27.1, 'lng' => -52.6], $resultado);
+        $this->assertSame(['lat' => -27.1, 'lng' => -52.6, 'precisao' => 'rua'], $resultado);
         $this->assertSame(1, $geocoder->chamadas);
     }
 
@@ -59,7 +59,7 @@ final class NominatimGeocoderTest extends TestCase
             'estado' => 'SC',
         ]);
 
-        $this->assertSame(['lat' => -27.0, 'lng' => -52.5], $resultado);
+        $this->assertSame(['lat' => -27.0, 'lng' => -52.5, 'precisao' => 'bairro'], $resultado);
         $this->assertSame(3, $geocoder->chamadas);
         $this->assertSame(
             [
@@ -130,7 +130,7 @@ final class NominatimGeocoderTest extends TestCase
 
         $resultado = $geocoder->geocode(['cidade' => 'Chapecó']);
 
-        $this->assertSame(['lat' => -27.0, 'lng' => -52.5], $resultado);
+        $this->assertSame(['lat' => -27.0, 'lng' => -52.5, 'precisao' => 'cidade'], $resultado);
     }
 
     public function testSemNenhumDegrauEncontradoDevolveNull(): void
@@ -402,6 +402,26 @@ final class NominatimGeocoderTest extends TestCase
     }
 
     /** A caixa do endereço não pode gerar duas entradas de cache pra mesma consulta. */
+    /**
+     * A precisão é do degrau que respondeu, não da consulta: a consulta "só a
+     * cidade" é o último degrau de qualquer endereço dela. Um imóvel sem rua
+     * cai nela direto; outro chega nela depois de a rua falhar — os dois são
+     * `cidade`, e o segundo não pode herdar do cache um rótulo de outro degrau.
+     */
+    public function testPrecisaoEDoDegrauQueRespondeu(): void
+    {
+        $geocoder = new RespostaFixaNominatimGeocoder([
+            'city=Chapecó&state=SC&street=Rua Que Existe' => ['lat' => -27.1, 'lng' => -52.6],
+            'city=Chapecó&state=SC'                       => ['lat' => -27.0, 'lng' => -52.5],
+        ]);
+
+        $naRua = $geocoder->geocode(['rua' => 'Rua Que Existe', 'cidade' => 'Chapecó', 'estado' => 'SC']);
+        $semRua = $geocoder->geocode(['rua' => 'Rua Que Não Existe', 'cidade' => 'Chapecó', 'estado' => 'SC']);
+
+        $this->assertSame('rua', $naRua['precisao']);
+        $this->assertSame('cidade', $semRua['precisao']);
+    }
+
     public function testCacheIgnoraCaixaDoEndereco(): void
     {
         $geocoder = new RespostaFixaNominatimGeocoder([
