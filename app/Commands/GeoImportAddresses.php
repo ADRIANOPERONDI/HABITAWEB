@@ -4,6 +4,7 @@ namespace App\Commands;
 
 use App\Libraries\Geo\Cnefe\CnefeImporter;
 use App\Models\GeoMunicipioModel;
+use App\Services\PropertyGeocodingService;
 use CodeIgniter\CLI\BaseCommand;
 use CodeIgniter\CLI\CLI;
 
@@ -62,6 +63,7 @@ class GeoImportAddresses extends BaseCommand
             : $importer->importarCidade($cidade, $uf);
 
         $this->relatar($cidade . '/' . strtoupper($uf), $resultado);
+        $this->reprocessar($cidade, $uf, $resultado);
 
         return $resultado['ok'] ? EXIT_SUCCESS : EXIT_ERROR;
     }
@@ -78,10 +80,10 @@ class GeoImportAddresses extends BaseCommand
         }
 
         foreach ($fila as $municipio) {
-            $this->relatar(
-                $municipio->cidade_key . '/' . $municipio->uf,
-                $importer->importarCidade($municipio->cidade_key, $municipio->uf),
-            );
+            $resultado = $importer->importarCidade($municipio->cidade_key, $municipio->uf);
+
+            $this->relatar($municipio->cidade_key . '/' . $municipio->uf, $resultado);
+            $this->reprocessar($municipio->cidade_key, $municipio->uf, $resultado);
         }
 
         // Uma cidade que falhou não é falha do cron: ela fica marcada e volta
@@ -98,6 +100,29 @@ class GeoImportAddresses extends BaseCommand
             sprintf('%s: %s', $rotulo, $resultado['mensagem']),
             $resultado['ok'] ? 'green' : 'red',
         );
+    }
+
+    /**
+     * A cidade acabou de ganhar número de porta, esquina e linha rural: os
+     * imóveis dela que tinham sido resolvidos só pelo OpenStreetMap são
+     * recalculados agora, em vez de ficarem empilhados até alguém rodar o lote.
+     *
+     * @param array{ok: bool, status: string, total: int, mensagem: string} $resultado
+     */
+    private function reprocessar(string $cidade, string $uf, array $resultado): void
+    {
+        if (! $resultado['ok']) {
+            return;
+        }
+
+        $totais = (new PropertyGeocodingService())->reprocessarCidade($cidade, $uf);
+
+        CLI::write(sprintf(
+            '  imóveis reprocessados: %d atualizados, %d inalterados, %d sem resultado',
+            $totais['atualizados'],
+            $totais['inalterados'],
+            $totais['sem_resultado'],
+        ));
     }
 
     /**

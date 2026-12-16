@@ -189,6 +189,41 @@ final class CoordenadaManualTest extends HabitawebTestCase
         $this->assertFalse($r['data']->coordenadas_manuais);
     }
 
+    /** Mesmo raciocínio: precisão vinda do cliente calaria o aviso de pino aproximado no painel. */
+    public function testPrecisaoNaoPodeVirDoPayloadDaApi(): void
+    {
+        $r = $this->service->trySaveProperty(
+            $this->base(['geo_precisao' => 'numero']),
+            null,
+            false,
+        );
+
+        $this->assertTrue($r['success'], json_encode($r));
+        $this->assertNull((new PropertyModel())->find($r['data']->id)->geo_precisao);
+    }
+
+    /** A precisão era a do geocoder; depois de arrastar, o pino é de quem arrastou. */
+    public function testArrastarOPinoApagaAPrecisaoDoGeocoder(): void
+    {
+        $id = (int) (new PropertyModel())->insert(
+            $this->base(['latitude' => -26.73, 'longitude' => -53.52, 'geo_precisao' => 'rua']),
+            true,
+        );
+
+        $r = $this->service->trySaveProperty(
+            ['latitude' => -26.7318435, 'longitude' => -53.5267074],
+            $id,
+            true,
+            true,
+        );
+
+        $this->assertTrue($r['success'], json_encode($r));
+
+        $salvo = (new PropertyModel())->find($id);
+        $this->assertTrue($salvo->coordenadas_manuais);
+        $this->assertNull($salvo->geo_precisao);
+    }
+
     /**
      * Coordenada saiu de MANAGED_FIELDS: o painel para de descartar em silêncio
      * o pino arrastado num imóvel espelhado da integração.

@@ -150,6 +150,29 @@ final class GeocodePropertiesCommandTest extends HabitawebTestCase
         $this->assertSame(0, $fake->calls);
     }
 
+    /** A precisão vai junto: é ela que faz o painel avisar que o pino é aproximado. */
+    public function testGravaAPrecisaoQueOGeocoderInformou(): void
+    {
+        $id = $this->criarImovel(['latitude' => null, 'longitude' => null]);
+        $this->usarGeocoder(['lat' => -26.73, 'lng' => -53.52, 'precisao' => 'esquina']);
+
+        command('imoveis:geocodificar --force');
+
+        $this->assertSame('esquina', (new PropertyModel())->find($id)->geo_precisao);
+    }
+
+    /** Linha de antes da coluna existir: o pino não muda de lugar, mas ganha a precisão. */
+    public function testMesmaCoordenadaGanhaAPrecisaoQueFaltava(): void
+    {
+        $id = $this->criarImovel(['latitude' => -26.73, 'longitude' => -53.52]);
+        $this->usarGeocoder(['lat' => -26.73, 'lng' => -53.52, 'precisao' => 'rua']);
+
+        command('imoveis:geocodificar --force --todos --conta ' . $this->accountId);
+
+        $this->assertSame([-26.73, -53.52], $this->coordenada($id));
+        $this->assertSame('rua', (new PropertyModel())->find($id)->geo_precisao);
+    }
+
     public function testFiltroDeContaIgnoraOutroTenant(): void
     {
         $outraConta = (new TenantFactory())->create()['account']->id;
