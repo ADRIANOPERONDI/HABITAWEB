@@ -345,9 +345,11 @@ nem o OpenStreetMap conhecem). Tudo que não é `numero`/`esquina` aparece em
 **Implantação da base do IBGE (uma vez).** Depois do deploy e do `migrate`:
 
 ```bash
-# 1. importa as cidades que já têm imóvel de integração (uma por vez)
-php spark geo:importar-enderecos --cidade "São Miguel do Oeste" --uf SC
-#    ...o próprio comando reposiciona os imóveis de integração da cidade.
+# 1. importa a base de todas as cidades que têm imóvel cadastrado. Ninguém
+#    digita cidade: o comando descobre cidade e UF pelos imóveis, pula as que
+#    já estão importadas e reposiciona os imóveis de integração de cada uma.
+php spark geo:importar-enderecos --todas
+#    Para uma cidade só: --cidade "São Miguel do Oeste" --uf SC
 
 # 2. confere o resultado antes de ligar o cron
 psql -c "SELECT cidade, geo_precisao, count(*) FROM properties
@@ -355,6 +357,14 @@ psql -c "SELECT cidade, geo_precisao, count(*) FROM properties
 
 # 3. liga a linha do cron acima; daí em diante cidade nova entra sozinha.
 ```
+
+`--todas` pode ser repetido à vontade (cidade pronta é pulada) e é o que
+resolve os imóveis que já estavam empilhados: o cron `--pendentes` só conhece a
+cidade que o geocoder pediu, e o geocoder não é chamado para imóvel que já tem
+coordenada. Na saída, "Município não encontrado na lista do IBGE" é cidade ou
+UF errada no cadastro do imóvel, e "acima de 40 MB" é capital (ver o teto
+acima); imóvel sem UF é listado à parte, porque sem ela não dá para saber de
+qual cidade homônima se trata.
 
 Coordenada antiga de imóvel de cadastro próprio (sem `geo_precisao`) não é
 tocada por nada disso. Se também estiver empilhada, é o lote manual acima.

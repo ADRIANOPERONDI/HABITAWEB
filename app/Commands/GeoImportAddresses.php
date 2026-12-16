@@ -16,6 +16,7 @@ use CodeIgniter\CLI\CLI;
  * CnefeGeocoder não responde nada e a geocodificação cai no Nominatim.
  *
  * Uso:
+ *   php spark geo:importar-enderecos --todas                           # todas as cidades que têm imóvel cadastrado
  *   php spark geo:importar-enderecos --pendentes                       # cron: as cidades que o geocoder pediu
  *   php spark geo:importar-enderecos --cidade "Chapecó" --uf SC        # uma cidade, agora
  *   php spark geo:importar-enderecos --cidade "X" --uf SC --arquivo /caminho/4200000_X.zip
@@ -31,6 +32,7 @@ class GeoImportAddresses extends BaseCommand
     protected $name        = 'geo:importar-enderecos';
     protected $description = 'Importa a base de endereços do IBGE (CNEFE) usada na geocodificação.';
     protected $options     = [
+        '--todas'     => 'Descobre as cidades pelos imóveis cadastrados e importa as que ainda faltam.',
         '--pendentes' => 'Importa as cidades que estão na fila (modo cron).',
         '--cidade'    => 'Nome da cidade.',
         '--uf'        => 'UF da cidade (2 letras).',
@@ -56,6 +58,10 @@ class GeoImportAddresses extends BaseCommand
         $maxMb    = (int) ($this->valor($params, 'max-mb') ?? CnefeImporter::MAX_MB_PADRAO);
         $importer = $this->importer(max(1, $maxMb));
 
+        if ($this->flag($params, 'todas')) {
+            return $this->importarTodas($importer);
+        }
+
         if ($this->flag($params, 'pendentes')) {
             return $this->importarFila($importer, (int) ($this->valor($params, 'limite') ?? 3));
         }
@@ -64,7 +70,7 @@ class GeoImportAddresses extends BaseCommand
         $uf     = $this->valor($params, 'uf');
 
         if ($cidade === null || $uf === null) {
-            CLI::error('Informe --cidade e --uf, ou use --pendentes.');
+            CLI::error('Informe --cidade e --uf, ou use --todas (todas as cidades com imóvel) ou --pendentes (fila do cron).');
 
             return EXIT_ERROR;
         }
@@ -78,6 +84,61 @@ class GeoImportAddresses extends BaseCommand
         $this->reprocessar($cidade, $uf, $resultado);
 
         return $resultado['ok'] ? EXIT_SUCCESS : EXIT_ERROR;
+    }
+
+    /**
+     * Ninguém digita cidade: o comando olha os imóveis cadastrados e importa a
+     * base de cada cidade que ainda não tem. É o que se roda na implantação, e
+     * de novo sempre que se quiser garantir que nada ficou para trás — cidade
+     * já importada é pulada, então repetir não custa nada.
+     *
+     * O cron (--pendentes) não substitui isto: ele só conhece a cidade que o
+     * geocoder pediu, e o geocoder não é chamado para imóvel que já tem
+     * coordenada. Os imóveis que estavam empilhados antes da base existir só
+     * saem do lugar por aqui.
+     */
+    private function importarTodas(CnefeImporter $importer): int
+    {
+        $levantamento = (new PropertyGeocodingService())->cidadesComImoveis();
+        $municipios   = new GeoMunicipioModel();
+        $importadas   = $prontas = $naoImportadas = 0;
+
+        foreach ($levantamento['cidades'] as $item) {
+            $rotulo = sprintf('%s/%s (%d imóvel(is))', $item['cidade'], $item['uf'], $item['imoveis']);
+            $atual  = $municipios->localizar($item['cidade'], $item['uf']);
+
+            if ($atual !== null && $atual->status === GeoMunicipioModel::STATUS_IMPORTADO) {
+                $prontas++;
+                CLI::write($rotulo . ': já importada.');
+
+                continue;
+            }
+
+            $resultado = $importer->importarCidade($item['cidade'], $item['uf']);
+
+            $this->relatar($rotulo, $resultado);
+            $this->reprocessar($item['cidade'], $item['uf'], $resultado);
+
+            $resultado['ok'] ? $importadas++ : $naoImportadas++;
+        }
+
+        if ($levantamento['sem_uf'] !== []) {
+            CLI::write('');
+            CLI::write(
+                'Sem UF no cadastro do imóvel (não dá para saber qual cidade é): ' . implode(', ', $levantamento['sem_uf']),
+                'yellow',
+            );
+        }
+
+        CLI::write('');
+        CLI::write(
+            sprintf('%d cidade(s) importada(s) agora, %d já estavam prontas, %d não importada(s).', $importadas, $prontas, $naoImportadas),
+            'yellow',
+        );
+
+        // Cidade grande demais ou que o IBGE não conhece não é falha do
+        // comando: fica marcada em geo_municipios com o motivo.
+        return EXIT_SUCCESS;
     }
 
     private function importarFila(CnefeImporter $importer, int $limite): int
