@@ -200,6 +200,36 @@ final class PropertyGeocodingServiceTest extends HabitawebTestCase
         $this->assertIntacto($id);
     }
 
+    /**
+     * `geo:importar-enderecos --todas` precisa saber quais cidades têm imóvel.
+     * `cidade` é texto livre: a mesma cidade em duas grafias é UMA cidade, e
+     * sem UF não dá para saber de qual das homônimas se trata.
+     */
+    public function testLevantaAsCidadesDosImoveisSemRepetirGrafia(): void
+    {
+        $this->criarImovel(['cidade' => 'Cidade Teste Geo', 'estado' => 'SC']);
+        $this->criarImovel(['cidade' => 'CIDADE TESTE GEO', 'estado' => 'sc']);
+        $this->criarImovel(['cidade' => 'Cidade Teste Sem Uf', 'estado' => null]);
+        $apagado = $this->criarImovel(['cidade' => 'Cidade Teste Apagada', 'estado' => 'SC']);
+        (new PropertyModel())->delete($apagado);
+
+        $levantamento = (new PropertyGeocodingService())->cidadesComImoveis();
+
+        $daCidade = array_values(array_filter(
+            $levantamento['cidades'],
+            static fn (array $c): bool => mb_strtolower($c['cidade']) === 'cidade teste geo',
+        ));
+
+        $this->assertCount(1, $daCidade, 'duas grafias da mesma cidade têm de virar uma entrada só');
+        $this->assertSame('SC', $daCidade[0]['uf']);
+        $this->assertSame(2, $daCidade[0]['imoveis']);
+
+        $nomes = array_map('mb_strtolower', array_column($levantamento['cidades'], 'cidade'));
+        $this->assertNotContains('cidade teste sem uf', $nomes);
+        $this->assertNotContains('cidade teste apagada', $nomes);
+        $this->assertContains('Cidade Teste Sem Uf', $levantamento['sem_uf']);
+    }
+
     /** O importador conhece a cidade pela chave sem caixa nem acento. */
     public function testCidadeCasaSemCaixaNemAcento(): void
     {

@@ -122,6 +122,51 @@ class PropertyGeocodingService
     }
 
     /**
+     * Cidades que têm imóvel cadastrado — o que `geo:importar-enderecos --todas`
+     * usa para descobrir sozinho o que importar.
+     *
+     * `cidade` é texto livre: "São Miguel do Oeste" e "SAO MIGUEL DO OESTE" são
+     * a mesma cidade e viram UMA entrada (a grafia do primeiro imóvel). Imóvel
+     * sem UF de 2 letras fica de fora e é devolvido à parte: sem a UF não dá
+     * para saber de qual das cidades homônimas se trata.
+     *
+     * @return array{cidades: list<array{cidade: string, uf: string, imoveis: int}>, sem_uf: list<string>}
+     */
+    public function cidadesComImoveis(): array
+    {
+        $consulta = $this->db->table('properties')
+            ->select('cidade, estado, COUNT(*) AS total')
+            ->where('deleted_at', null)
+            ->where('cidade IS NOT NULL')
+            ->where('TRIM(cidade) <>', '')
+            ->groupBy('cidade, estado')
+            ->orderBy('cidade', 'ASC')
+            ->get();
+
+        // Com DBDebug desligado (produção) uma consulta que falha devolve false.
+        $linhas  = $consulta === false ? [] : $consulta->getResult();
+        $cidades = [];
+        $semUf   = [];
+
+        foreach ($linhas as $linha) {
+            $uf = strtoupper(trim((string) $linha->estado));
+
+            if (preg_match('/^[A-Z]{2}$/', $uf) !== 1) {
+                $semUf[NeighborhoodName::key($linha->cidade)] = trim((string) $linha->cidade);
+
+                continue;
+            }
+
+            $chave = NeighborhoodName::key($linha->cidade) . '|' . $uf;
+
+            $cidades[$chave] ??= ['cidade' => trim((string) $linha->cidade), 'uf' => $uf, 'imoveis' => 0];
+            $cidades[$chave]['imoveis'] += (int) $linha->total;
+        }
+
+        return ['cidades' => array_values($cidades), 'sem_uf' => array_values($semUf)];
+    }
+
+    /**
      * Reprocessa os imóveis de uma cidade cuja coordenada veio de um geocoder.
      *
      * Só entram: os sem coordenada, os que já têm `geo_precisao` (foi um

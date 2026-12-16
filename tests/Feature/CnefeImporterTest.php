@@ -2,10 +2,14 @@
 
 namespace Tests\Feature;
 
+use App\Libraries\Geo\ChainGeocoder;
 use App\Libraries\Geo\Cnefe\CnefeImporter;
+use App\Libraries\Geo\CnefeGeocoder;
 use App\Models\GeoMunicipioModel;
+use App\Models\PropertyModel;
 use CodeIgniter\Test\StreamFilterTrait;
 use Config\Services;
+use Tests\Support\Factories\TenantFactory;
 use Tests\Support\HabitawebTestCase;
 
 /**
@@ -27,6 +31,8 @@ final class CnefeImporterTest extends HabitawebTestCase
     /** @var list<string> */
     private array $temporarios = [];
 
+    private ?int $contaId = null;
+
     protected function setUp(): void
     {
         parent::setUp();
@@ -43,6 +49,30 @@ final class CnefeImporterTest extends HabitawebTestCase
 
         cache()->delete('ibge_municipios_sc');
         parent::tearDown();
+    }
+
+    private function criarImovel(string $cidade, ?string $uf): int
+    {
+        $this->contaId ??= (int) (new TenantFactory())->create()['account']->id;
+
+        $id = (int) (new PropertyModel())->insert([
+            'account_id'   => $this->contaId,
+            'titulo'       => 'Imóvel ' . bin2hex(random_bytes(3)),
+            'tipo_negocio' => 'VENDA',
+            'tipo_imovel'  => 'casa',
+            'rua'          => 'RUA LA SALLE',
+            'bairro'       => 'Centro',
+            'cidade'       => $cidade,
+            'estado'       => $uf,
+            'status'       => 'ACTIVE',
+            'preco'        => 300000,
+        ], true);
+
+        // Dentro da transação do teste um INSERT recusado não lança: sem esta
+        // conferência a falha só apareceria adiante, como erro de outra coisa.
+        $this->assertGreaterThan(0, $id, 'o imóvel do cenário não foi gravado');
+
+        return $id;
     }
 
     private function municipio(): ?object
@@ -374,6 +404,53 @@ final class CnefeImporterTest extends HabitawebTestCase
         $this->assertStringNotContainsString('getFirstRow', $saida);
     }
 
+    /**
+     * `--todas`: ninguém digita cidade. O comando olha os imóveis cadastrados,
+     * descobre cidade e UF de cada um e importa as que ainda faltam.
+     */
+    public function testComandoTodasDescobreAsCidadesPelosImoveis(): void
+    {
+        $this->criarImovel('São Miguel do Oeste', 'SC');
+        $this->criarImovel('SÃO MIGUEL DO OESTE', 'sc');
+        $this->criarImovel('Chapecó', 'SC');
+        $this->criarImovel('Cidade Teste Sem Uf', null);
+
+        $importer = new CnefeImporterSemRede(self::FIXTURE);
+        Services::injectMock('cnefeImporter', $importer);
+        // Só a base do IBGE na cadeia: o reprocessamento não pode ir à rede.
+        Services::injectMock('geocoder', new ChainGeocoder([new CnefeGeocoder()]));
+
+        command('geo:importar-enderecos --todas');
+
+        $municipios = new GeoMunicipioModel();
+        $this->assertSame(GeoMunicipioModel::STATUS_IMPORTADO, $municipios->localizar('São Miguel do Oeste', 'SC')->status);
+        $this->assertSame(GeoMunicipioModel::STATUS_IMPORTADO, $municipios->localizar('Chapecó', 'SC')->status);
+
+        // Duas grafias da mesma cidade = um download só.
+        $this->assertCount(1, preg_grep('/4217204_/', $importer->baixados));
+        $this->assertCount(1, preg_grep('/4204202_/', $importer->baixados));
+
+        // Sem UF não dá para saber qual cidade é: não importa, mas avisa.
+        $this->assertNull($municipios->where('cidade_key', 'cidade teste sem uf')->first());
+        $this->assertStringContainsString('Cidade Teste Sem Uf', $this->getStreamFilterBuffer());
+    }
+
+    /** Rodar de novo não rebaixa o que já está pronto. */
+    public function testComandoTodasPulaCidadeJaImportada(): void
+    {
+        $this->criarImovel('São Miguel do Oeste', 'SC');
+        (new CnefeImporter())->importarArquivo('São Miguel do Oeste', 'SC', self::FIXTURE);
+
+        $importer = new CnefeImporterSemRede(self::FIXTURE);
+        Services::injectMock('cnefeImporter', $importer);
+        Services::injectMock('geocoder', new ChainGeocoder([new CnefeGeocoder()]));
+
+        command('geo:importar-enderecos --todas');
+
+        $this->assertSame([], preg_grep('/4217204_/', $importer->baixados));
+        $this->assertStringContainsString('já importada', $this->getStreamFilterBuffer());
+    }
+
     public function testComandoSemCidadeNemPendentesNaoFazNada(): void
     {
         command('geo:importar-enderecos');
@@ -386,6 +463,9 @@ final class CnefeImporterTest extends HabitawebTestCase
 final class CnefeImporterSemRede extends CnefeImporter
 {
     public ?string $baixado = null;
+
+    /** @var list<string> todas as URLs baixadas, na ordem */
+    public array $baixados = [];
 
     public ?string $copia = null;
 
@@ -417,7 +497,8 @@ final class CnefeImporterSemRede extends CnefeImporter
 
     protected function baixar(string $url, int $codigo): string
     {
-        $this->baixado = $url;
+        $this->baixado    = $url;
+        $this->baixados[] = $url;
         $this->copia   = tempnam(sys_get_temp_dir(), 'cnefe-dl');
         copy($this->fixture, $this->copia);
 

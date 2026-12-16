@@ -167,7 +167,12 @@ Things that are easy to break:
   computed the coordinate — the sync and the batch — and is in
   `GUARDED_FIELDS`. A hand-dragged pin sets `coordenadas_manuais` and clears it.
   The panel shows "Localização aproximada" via `GeoPrecisao::pedeConferencia()`.
-- **Cities import themselves.** The geocoder registers an unknown city in
+- **Cities import themselves — for new listings only.** The geocoder is never
+  called for a listing that already has coordinates, so listings that were
+  stacked before a city's base existed only move when that city is imported
+  explicitly: `spark geo:importar-enderecos --todas` discovers city + UF from
+  the listings themselves and imports whatever is missing (safe to repeat).
+  For everything else the geocoder registers an unknown city in
   `geo_municipios` as `pendente`; `spark geo:importar-enderecos --pendentes`
   (cron) downloads it from IBGE and then calls
   `PropertyGeocodingService::reprocessarCidade()`, which deliberately skips old
