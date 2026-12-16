@@ -55,6 +55,12 @@
                     <option value="PAUSED" <?= ($filters['status'] ?? '') == 'PAUSED' ? 'selected' : '' ?>>Pausados</option>
                 </select>
             </div>
+            <div class="px-3 border-start">
+                <select name="geo" class="form-select filter-input fw-bold" style="width: auto;" aria-label="Filtrar pela localização no mapa">
+                    <option value="">Localização</option>
+                    <option value="aproximada" <?= ($filters['geo'] ?? '') === 'aproximada' ? 'selected' : '' ?>>Aproximada</option>
+                </select>
+            </div>
             <button type="submit" class="btn btn-primary rounded-circle p-2 px-3">
                 <i class="fa-solid fa-arrow-right"></i>
             </button>
@@ -210,6 +216,13 @@
                             <div class="small fw-bold"><i class="fa-solid fa-star text-warning"></i> Novo</div>
                         </div>
                         <p class="text-muted small mb-2 text-truncate"><?= esc($property->bairro) ?>, <?= esc($property->cidade) ?></p>
+                        <?php if (\App\Libraries\Geo\GeoPrecisao::pedeConferencia($property->geo_precisao ?? null, $property->coordenadas_manuais ?? false)): ?>
+                            <p class="small mb-2">
+                                <span class="badge bg-warning-subtle text-warning-emphasis border border-warning-subtle" title="<?= esc(\App\Libraries\Geo\GeoPrecisao::aviso($property->geo_precisao), 'attr') ?>">
+                                    <i class="fa-solid fa-location-crosshairs me-1"></i> Localização aproximada
+                                </span>
+                            </p>
+                        <?php endif; ?>
                         
                         <div class="d-flex gap-2 mb-3">
                             <span class="badge bg-light text-dark border-0 small"><i class="fa-solid fa-bed me-1"></i> <?= esc($property->quartos ?? 0) ?></span>

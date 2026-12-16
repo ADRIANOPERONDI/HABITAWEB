@@ -3,6 +3,7 @@
 namespace App\Commands;
 
 use App\Libraries\Geo\GeocoderInterface;
+use App\Services\PropertyGeocodingService;
 use CodeIgniter\CLI\BaseCommand;
 use CodeIgniter\CLI\CLI;
 
@@ -96,7 +97,7 @@ class GeocodeProperties extends BaseCommand
         CLI::write('Conectado em: ' . $db->getDatabase(), 'yellow');
 
         $builder = $db->table('properties')
-                      ->select('id, account_id, rua, numero, bairro, cidade, estado, latitude, longitude, coordenadas_manuais')
+                      ->select('id, account_id, rua, numero, bairro, cidade, estado, latitude, longitude, coordenadas_manuais, geo_precisao')
                       ->where('deleted_at', null)
                       ->where('cidade IS NOT NULL')
                       ->where("TRIM(cidade) <>", '');
@@ -204,7 +205,7 @@ class GeocodeProperties extends BaseCommand
             }
         }
 
-        $this->processar($db, $candidatos, $this->geocoder());
+        $this->processar($candidatos, $this->geocoder());
     }
 
     /**
@@ -239,69 +240,59 @@ class GeocodeProperties extends BaseCommand
     }
 
     /**
+     * O laço em si mora em PropertyGeocodingService — o importador da base do
+     * IBGE usa o mesmo para reprocessar uma cidade recém-importada. Aqui fica
+     * só o relato no terminal.
+     *
      * @param list<array{0:object, 1:string}> $candidatos
      */
-    private function processar($db, array $candidatos, GeocoderInterface $geocoder): void
+    private function processar(array $candidatos, GeocoderInterface $geocoder): void
     {
-        $atualizados = $semResultado = $inalterados = 0;
-
-        CLI::write('');
+        $motivos = [];
 
         foreach ($candidatos as [$imovel, $motivo]) {
-            $coordenadas = $geocoder->geocode([
-                'rua'    => $imovel->rua,
-                'numero' => $imovel->numero,
-                'bairro' => $imovel->bairro,
-                'cidade' => $imovel->cidade,
-                'estado' => $imovel->estado,
-            ]);
-
-            if ($coordenadas === null) {
-                $semResultado++;
-                CLI::write(sprintf('  #%-6s %-14s sem resultado', $imovel->id, $motivo), 'red');
-
-                continue;
-            }
-
-            $mesma = $imovel->latitude !== null
-                && abs((float) $imovel->latitude - $coordenadas['lat']) < 0.000001
-                && abs((float) $imovel->longitude - $coordenadas['lng']) < 0.000001;
-
-            if ($mesma) {
-                $inalterados++;
-
-                continue;
-            }
-
-            $db->table('properties')
-               ->where('id', $imovel->id)
-               ->update([
-                   'latitude'  => $coordenadas['lat'],
-                   'longitude' => $coordenadas['lng'],
-               ]);
-
-            $atualizados++;
-            CLI::write(sprintf(
-                '  #%-6s %-14s %s,%s -> %s,%s',
-                $imovel->id,
-                $motivo,
-                $imovel->latitude ?? '-',
-                $imovel->longitude ?? '-',
-                $coordenadas['lat'],
-                $coordenadas['lng'],
-            ), 'green');
+            $motivos[$imovel->id] = $motivo;
         }
 
         CLI::write('');
-        CLI::write("Atualizados: {$atualizados} | inalterados: {$inalterados} | sem resultado: {$semResultado}", 'yellow');
 
-        if ($atualizados > 0) {
-            CLI::write('Lembre de limpar o cache dos pins (public_map_pins_*) para o mapa refletir agora.', 'yellow');
-        }
+        $totais = (new PropertyGeocodingService($geocoder))->geocodificar(
+            array_column($candidatos, 0),
+            static function (object $imovel, string $desfecho, ?array $coordenadas) use ($motivos): void {
+                $motivo = $motivos[$imovel->id] ?? '';
+
+                if ($desfecho === PropertyGeocodingService::SEM_RESULTADO) {
+                    CLI::write(sprintf('  #%-6s %-14s sem resultado', $imovel->id, $motivo), 'red');
+
+                    return;
+                }
+
+                if ($desfecho !== PropertyGeocodingService::ATUALIZADO) {
+                    return;
+                }
+
+                CLI::write(sprintf(
+                    '  #%-6s %-14s %s,%s -> %s,%s (%s)',
+                    $imovel->id,
+                    $motivo,
+                    $imovel->latitude ?? '-',
+                    $imovel->longitude ?? '-',
+                    $coordenadas['lat'],
+                    $coordenadas['lng'],
+                    $coordenadas['precisao'] ?? 'sem precisão',
+                ), 'green');
+            },
+        );
+
+        CLI::write('');
+        CLI::write(
+            "Atualizados: {$totais['atualizados']} | inalterados: {$totais['inalterados']} | sem resultado: {$totais['sem_resultado']}",
+            'yellow',
+        );
     }
 
     /**
-     * O service resolve para NominatimGeocoder de verdade; o teste do comando
+     * O service resolve para a cadeia de verdade (IBGE → OpenStreetMap); o teste do comando
      * troca por dublê com Services::injectMock(), já que command() não deixa
      * injetar por construtor.
      */

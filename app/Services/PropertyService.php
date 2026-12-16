@@ -31,6 +31,10 @@ class PropertyService
         // {"coordenadas_manuais": true} congelaria o imovel contra o lote de
         // graca. Quem seta e o trySaveProperty, ao ver a coordenada mudar.
         'coordenadas_manuais',
+        // Precisao da coordenada (GeoPrecisao). Quem grava e quem calculou a
+        // coordenada — o geocoder, via sync ou lote. Vinda do cliente, faria
+        // o painel parar de avisar que um pino e aproximado.
+        'geo_precisao',
     ];
 
     protected PropertyModel $propertyModel;
@@ -202,6 +206,12 @@ class PropertyService
             // interno (isStaff) pode escrevê-los.
             if (!$isStaff) {
                 foreach (self::GUARDED_FIELDS as $guarded) {
+                    // O sync geocodifica o imovel e e o unico que sabe quao
+                    // precisa ficou a coordenada que ele mesmo esta gravando.
+                    if ($fromSync && $guarded === 'geo_precisao') {
+                        continue;
+                    }
+
                     unset($data[$guarded]);
                 }
             }
@@ -283,6 +293,8 @@ class PropertyService
             // `imoveis:geocodificar` pular a linha em vez de sobrescrever.
             if (! $fromSync && $this->coordenadaMudou($data, $property)) {
                 $data['coordenadas_manuais'] = true;
+                // A precisao era a do geocoder; o pino agora e de quem arrastou.
+                $data['geo_precisao'] = null;
             }
 
             // 3. FILL ENTITY
@@ -834,6 +846,14 @@ class PropertyService
                 $builder->where('properties.status', $filters['status']);
             } elseif (!isset($filters['status'])) {
                 $builder->where('properties.status', 'ACTIVE');
+            }
+
+            // Painel: imoveis cujo pino o geocoder nao conseguiu por em cima do
+            // endereco e que ninguem ajustou a mao. So no ramo interno — na
+            // busca publica a precisao do pino nao e criterio de nada.
+            if (($filters['geo'] ?? '') === 'aproximada') {
+                $builder->where('properties.coordenadas_manuais', false)
+                        ->whereIn('properties.geo_precisao', \App\Libraries\Geo\GeoPrecisao::APROXIMADAS);
             }
         }
 

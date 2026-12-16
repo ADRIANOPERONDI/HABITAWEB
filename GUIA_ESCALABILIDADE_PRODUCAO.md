@@ -264,6 +264,42 @@ instância worker:
 * * * * * cd /var/www/habitaweb && php spark integration:sync >> writable/logs/integration-sync.log 2>&1
 * * * * * cd /var/www/habitaweb && php spark integration:outbox --max-time=55 >> writable/logs/integration-outbox.log 2>&1
 * * * * * cd /var/www/habitaweb && php spark imoveis:geocodificar --apenas-novos --force --limit 30 >> writable/logs/geocode.log 2>&1
+*/10 * * * * cd /var/www/habitaweb && php spark geo:importar-enderecos --pendentes >> writable/logs/geo-import.log 2>&1
+```
+
+**De onde vem a coordenada.** A geocodificação é uma cadeia de duas fontes
+(`service('geocoder')`, `App\Libraries\Geo\ChainGeocoder`):
+
+1. **Base de endereços do IBGE** (CNEFE, Censo 2022), carregada no nosso banco
+   (`geo_enderecos`) por cidade. Resolve número de porta, **esquina** ("RUA X
+   ESQUINA COM RUA Y", que é como metade dos imóveis do Simob chega) e linha
+   rural. Não faz rede na consulta.
+2. **Nominatim** (OpenStreetMap), de reserva: cidade ainda não importada e rua
+   aberta depois do Censo.
+
+`geo:importar-enderecos --pendentes` é o que alimenta a primeira. Ninguém
+cadastra cidade: quando o geocoder encontra um imóvel de uma cidade que ainda
+não tem base, ele a registra em `geo_municipios` como `pendente`; este cron
+baixa o arquivo dela do IBGE (uma cidade de 40 mil habitantes são ~0,5 MB e
+~3 s) e, ao terminar, **reprocessa os imóveis daquela cidade** que tinham sido
+resolvidos só pelo Nominatim. Detalhes que importam na operação:
+
+- **Teto de 40 MB por arquivo.** Cidade acima disso (capitais) fica
+  `indisponivel` em vez de encher o banco sem ninguém decidir. Para importá-la:
+  `php spark geo:importar-enderecos --cidade "Curitiba" --uf PR --max-mb 200`.
+- **Cidade que o IBGE não conhece** (nome digitado errado no cadastro) também
+  fica `indisponivel` e sai da fila. Falha de rede fica `erro` e volta para a
+  fila no dia seguinte.
+- **Servidor sem saída para `ftp.ibge.gov.br`:** baixe o zip do município em
+  outra máquina e importe com `--arquivo /caminho/4217204_NOME.zip`.
+- O reprocessamento automático só mexe em coordenada que um geocoder gravou
+  (imóvel de integração, ou com `geo_precisao` preenchida). Coordenada antiga de
+  cadastro próprio só muda no lote manual abaixo, com `--dry-run` antes.
+
+Consultar a fila e o que falhou:
+
+```sql
+SELECT cidade_key, uf, status, total_enderecos, ultimo_erro FROM geo_municipios ORDER BY id;
 ```
 
 `imoveis:geocodificar --apenas-novos` é a rede de segurança da geocodificação:
@@ -276,10 +312,10 @@ geocodificaram no caminho da requisição.
 Três detalhes que fazem esse cron ser seguro de rodar de minuto em minuto:
 
 - **`--apenas-novos` é obrigatório aqui.** Sem ele o comando pega também
-  coordenada "empilhada", que continua empilhada porque a rua não existe no
-  OpenStreetMap — ficaria regeocodificando os mesmos imóveis para sempre e
-  queimando a cota do Nominatim. Com a flag, converge: cada imóvel entra uma
-  vez só.
+  coordenada "empilhada", e parte delas é empilhada de verdade (unidades do
+  mesmo prédio, anúncios da mesma esquina) — ficaria regeocodificando os mesmos
+  imóveis para sempre e queimando a cota do Nominatim nos que caem nele. Com a
+  flag, converge: cada imóvel entra uma vez só.
 - **`--limit 30` casa com o throttle.** O Nominatim permite 1 req/s e
   `NominatimGeocoder` aplica 1,1 s por degrau; 30 imóveis cabem folgados na
   janela de um minuto sem duas execuções se atropelarem.
@@ -294,6 +330,34 @@ estado e empilhada) continua sendo à mão, com `--dry-run` antes:
 php spark imoveis:geocodificar --dry-run
 php spark imoveis:geocodificar --force
 ```
+
+**Precisão do pino.** Toda coordenada calculada grava `properties.geo_precisao`
+(`numero`, `esquina`, `rua`, `localidade`, `bairro`, `cidade`). A origem das
+integrações raramente manda número de porta. No catálogo de referência (96
+imóveis do Simob, medido na implantação): 39% caem em cima do ponto (`esquina`
+ou `numero`), 54% na rua certa dentro do bairro (`rua`, ou `localidade` na
+linha rural) e 7% só no bairro ou na cidade (rua de loteamento que nem o IBGE
+nem o OpenStreetMap conhecem). Tudo que não é `numero`/`esquina` aparece em
+`/admin/properties` com o selo **Localização aproximada** (filtro "Localização
+→ Aproximada"), para a imobiliária arrastar o pino; o pino arrastado vira
+`coordenadas_manuais` e nenhum sync ou lote o sobrescreve.
+
+**Implantação da base do IBGE (uma vez).** Depois do deploy e do `migrate`:
+
+```bash
+# 1. importa as cidades que já têm imóvel de integração (uma por vez)
+php spark geo:importar-enderecos --cidade "São Miguel do Oeste" --uf SC
+#    ...o próprio comando reposiciona os imóveis de integração da cidade.
+
+# 2. confere o resultado antes de ligar o cron
+psql -c "SELECT cidade, geo_precisao, count(*) FROM properties
+          WHERE deleted_at IS NULL GROUP BY 1, 2 ORDER BY 1, 3 DESC;"
+
+# 3. liga a linha do cron acima; daí em diante cidade nova entra sozinha.
+```
+
+Coordenada antiga de imóvel de cadastro próprio (sem `geo_precisao`) não é
+tocada por nada disso. Se também estiver empilhada, é o lote manual acima.
 
 `integration:sync` percorre as integrações ativas e vencidas (mais de 25 min
 desde o último sync, ou com "sincronizar agora" pedido no painel), mais
@@ -1278,9 +1342,9 @@ rm -rf /var/cache/nginx/tiles/* && systemctl reload nginx
 
 `docker restart` basta — não precisa recriar o container.
 
-Regerar também melhora a geocodificação: `spark imoveis:geocodificar` continua
-usando o Nominatim público, que lê do OSM — então rua que entrar no mapa passa
-a ser encontrada por ele também.
+Regerar também ajuda a geocodificação nos casos que a base do IBGE não cobre
+(rua aberta depois do Censo 2022): aí o geocoder cai no Nominatim público, que
+lê do OSM — então rua que entrar no mapa passa a ser encontrada por ele também.
 
 ## 15. Runbook: por que uma imobiliária não aparece em "Nossos Parceiros"
 

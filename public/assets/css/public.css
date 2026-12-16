@@ -923,6 +923,20 @@ body {
     border-top: 6px solid #fff;
 }
 
+/* Pino de grupo: vários imóveis no mesmo endereço (map-pin-groups.js). Escuro
+   para não se confundir com um preço. Fica ANTES de .active/:hover de
+   propósito — o destaque continua sendo a cor de acento. */
+.price-marker-pill.multi {
+    background: #17202a;
+    border-color: #17202a;
+    color: #ffffff;
+    text-align: center;
+}
+
+.price-marker-pill.multi::after {
+    border-top-color: #17202a;
+}
+
 .price-marker-pill.active,
 .price-marker-pill:hover {
     transform: translateY(-2px) scale(1.04);

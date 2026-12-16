@@ -136,9 +136,10 @@ class Services extends BaseService
      * Ao contrário de IntegrationSyncService — que recebe o geocoder por
      * construtor e assume NullGeocoder quando ninguém injeta, pra nenhum
      * teste bater em rede por descuido — quem pede ESTE service está pedindo
-     * o geocoder de verdade e sabe disso. Hoje só `spark imoveis:geocodificar`
-     * usa; existe como service pra poder ser trocado por dublê no teste do
-     * comando, que roda via command() e não tem construtor onde injetar.
+     * o geocoder de verdade e sabe disso: os comandos `imoveis:geocodificar` e
+     * `integration:sync` e o endpoint do formulário de imóvel. Existe como
+     * service pra poder ser trocado por dublê nos testes, que rodam via
+     * command()/requisição e não têm construtor onde injetar.
      */
     public static function geocoder($getShared = true): \App\Libraries\Geo\GeocoderInterface
     {
@@ -146,7 +147,29 @@ class Services extends BaseService
             return static::getSharedInstance('geocoder');
         }
 
-        return new \App\Libraries\Geo\NominatimGeocoder();
+        // Base do IBGE primeiro (número, esquina, linha rural); o
+        // OpenStreetMap fica de reserva para a cidade que ainda não foi
+        // importada e para a rua aberta depois do Censo.
+        return new \App\Libraries\Geo\ChainGeocoder([
+            new \App\Libraries\Geo\CnefeGeocoder(),
+            new \App\Libraries\Geo\NominatimGeocoder(),
+        ]);
+    }
+
+    /**
+     * Importador da base de endereços do IBGE. Service para o teste de
+     * `spark geo:importar-enderecos` trocar por dublê sem rede.
+     */
+    public static function cnefeImporter(?int $maxMb = null, $getShared = true): \App\Libraries\Geo\Cnefe\CnefeImporter
+    {
+        if ($getShared) {
+            return static::getSharedInstance('cnefeImporter', $maxMb);
+        }
+
+        return new \App\Libraries\Geo\Cnefe\CnefeImporter(
+            null,
+            $maxMb ?? \App\Libraries\Geo\Cnefe\CnefeImporter::MAX_MB_PADRAO,
+        );
     }
 
     private static function buildStorage(bool $public, string $localBaseDir): \App\Libraries\Storage\StorageInterface

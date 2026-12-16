@@ -232,6 +232,7 @@
 <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js" integrity="sha256-20nQCchB9co0qIjJZRGuk2/Z9VM+kNiyxNV1lvTlZBo=" crossorigin=""></script>
 <script src="https://unpkg.com/leaflet.markercluster@1.4.1/dist/leaflet.markercluster.js"></script>
 <script src="<?= base_url('assets/js/map-draw-toolbar.js') ?>?v=<?= filemtime(FCPATH . 'assets/js/map-draw-toolbar.js') ?>"></script>
+<script src="<?= base_url('assets/js/map-pin-groups.js') ?>?v=<?= filemtime(FCPATH . 'assets/js/map-pin-groups.js') ?>"></script>
 
 <script>
 document.addEventListener('DOMContentLoaded', function() {
@@ -317,7 +318,8 @@ document.addEventListener('DOMContentLoaded', function() {
         spiderfyOnMaxZoom: true,
         zoomToBoundsOnClick: false,
         iconCreateFunction: function(cluster) {
-            const count = cluster.getChildCount();
+            // Imóveis, não marcadores: um pino de grupo vale pelas unidades que tem.
+            const count = HabitawebPinGroups.totalDeImoveis(cluster.getAllChildMarkers());
             const size = count > 100 ? 58 : (count > 40 ? 50 : 42);
             const sizeClass = count > 100 ? 'xlarge' : (count > 40 ? 'large' : '');
             return L.divIcon({
@@ -592,9 +594,14 @@ document.addEventListener('DOMContentLoaded', function() {
                     updateMobileToggle();
                 }
                 resultsTitle.textContent = `${total} ${plural(total, 'imóvel encontrado', 'imóveis encontrados')}`;
+                // Lista de um pino de grupo ou de um agrupamento: a resposta é
+                // só da lista (sem pinos), então "0 imóveis no mapa" seria falso.
+                const escolhidosNoMapa = onlyUpdateList && inputPropertyIds.value;
                 resultsSubtitle.textContent = currentPolygon
                     ? 'Resultado dentro da área desenhada'
-                    : `${pins} ${plural(pins, 'imóvel', 'imóveis')} no mapa`;
+                    : (escolhidosNoMapa
+                        ? 'Imóveis do ponto selecionado no mapa'
+                        : `${pins} ${plural(pins, 'imóvel', 'imóveis')} no mapa`);
 
                 if (append) {
                     const loadMore = listContainer.querySelector('#btnLoadMoreMap')?.closest('.d-flex');
@@ -620,19 +627,23 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function renderMarkers(items) {
         markers.clearLayers();
-        const nextMarkers = items.map(prop => {
-            const icon = L.divIcon({
+        // Imóveis no mesmo ponto (unidades do mesmo prédio, anúncios da mesma
+        // esquina) entram como UM pino com a contagem. Um marcador por imóvel
+        // ali virava uma pilha de preços sobrepostos que ninguém conseguia ler.
+        const nextMarkers = HabitawebPinGroups.agrupar(items).map(grupo => {
+            const ids = HabitawebPinGroups.ids(grupo);
+            const icon = L.divIcon(Object.assign({
                 className: 'custom-pin',
-                html: `<div class="price-marker-pill ${prop.is_sponsored ? 'sponsored' : ''}" id="marker-pill-${prop.id}">${prop.price}</div>`,
-                iconSize: [84, 34],
-                iconAnchor: [42, 34]
-            });
-            const marker = L.marker([prop.lat, prop.lng], { icon, propertyId: prop.id });
+                html: HabitawebPinGroups.htmlDoPino(grupo)
+            }, HabitawebPinGroups.tamanhoDoPino(grupo)));
+            const marker = L.marker([grupo.lat, grupo.lng], { icon, propertyId: ids[0], propertyIds: ids });
             marker.on('click', function() {
-                if (isMobileMapMode()) {
-                    showPinCard(prop.id);
+                if (ids.length > 1) {
+                    selectProperties(ids);
+                } else if (isMobileMapMode()) {
+                    showPinCard(ids[0]);
                 } else {
-                    activateProperty(prop.id);
+                    activateProperty(ids[0]);
                 }
             });
             return marker;
@@ -655,7 +666,7 @@ document.addEventListener('DOMContentLoaded', function() {
         document.querySelectorAll('.price-marker-pill').forEach(el => el.classList.remove('active'));
         document.querySelectorAll('.map-property-card').forEach(el => el.classList.remove('is-highlighted'));
 
-        const markerEl = document.getElementById(`marker-pill-${id}`);
+        const markerEl = HabitawebPinGroups.pilula(id);
         if (markerEl) {
             markerEl.classList.add('active');
             const icon = markerEl.closest('.leaflet-marker-icon');
@@ -674,8 +685,8 @@ document.addEventListener('DOMContentLoaded', function() {
     function setupListSync() {
         document.querySelectorAll('.map-property-card').forEach(card => {
             const id = card.dataset.id;
-            card.addEventListener('mouseenter', () => document.getElementById(`marker-pill-${id}`)?.classList.add('active'));
-            card.addEventListener('mouseleave', () => document.getElementById(`marker-pill-${id}`)?.classList.remove('active'));
+            card.addEventListener('mouseenter', () => HabitawebPinGroups.pilula(id)?.classList.add('active'));
+            card.addEventListener('mouseleave', () => HabitawebPinGroups.pilula(id)?.classList.remove('active'));
         });
     }
 
@@ -696,7 +707,7 @@ document.addEventListener('DOMContentLoaded', function() {
 
     function highlightPin(id) {
         document.querySelectorAll('.price-marker-pill.active').forEach(el => el.classList.remove('active'));
-        const pill = document.getElementById(`marker-pill-${id}`);
+        const pill = HabitawebPinGroups.pilula(id);
         if (pill) {
             pill.classList.add('active');
             const icon = pill.closest('.leaflet-marker-icon');
@@ -808,12 +819,20 @@ document.addEventListener('DOMContentLoaded', function() {
             : '<i class="fa-solid fa-list"></i> Lista' + (lastTotal !== null ? ` (${lastTotal})` : '');
     }
 
-    markers.on('clusterclick', function(event) {
-        const ids = event.layer.getAllChildMarkers().map(marker => marker.options.propertyId);
+    // Mostra na lista (e, no celular, na faixa de cartões) só os imóveis
+    // escolhidos no mapa: os de um pino de grupo ou os de um agrupamento.
+    function selectProperties(ids) {
         if (!ids.length) return;
         inputPropertyIds.value = ids.join(',');
         inputPage.value = '1';
         fetchMapData({ onlyUpdateList: true });
+        highlightPin(ids[0]);
+    }
+
+    markers.on('clusterclick', function(event) {
+        const ids = HabitawebPinGroups.idsDosMarcadores(event.layer.getAllChildMarkers());
+        if (!ids.length) return;
+        selectProperties(ids);
         event.layer.zoomToBounds();
         setTimeout(() => {
             if (map.getZoom() >= 16) event.layer.spiderfy();

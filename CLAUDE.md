@@ -99,8 +99,9 @@ commercial-model commands from the pricing restructuring — lead-charge
 lifecycle (`leads:aprovar-cobrancas`, `leads:fechar-ciclo`,
 `creditos:conceder`), launch-ramp transitions (`assinaturas:aplicar-rampa`), due-date/overdue
 e-mail reminders (`cobrancas:avisar-vencimento`, `BillingReminderService`)
-and the one-time legacy-plan migration (`planos:migrar-comercial`). The
-`e2e:setup` command is test-only: it requires the Playwright marker and
+and the one-time legacy-plan migration (`planos:migrar-comercial`), and
+geocoding (`imoveis:geocodificar`, `geo:importar-enderecos` — see "Geocoding"
+below). The `e2e:setup` command is test-only: it requires the Playwright marker and
 refuses every database except `habitaweb_test`.
 
 ## Architecture
@@ -135,6 +136,50 @@ Auth groups (`app/Config/AuthGroups.php`, Shield-based): `superadmin`, `admin`, 
 
 ### Image ingestion
 Two entry points, one pipeline: multipart upload (`PropertyService::addMedia`) and URL ingestion (`PropertyService::addMediaFromUrl`, used by the import and `/media/batch`). Both go through `persistMedia()`, which strips EXIF via `App\Libraries\Media\ImageSanitizer`, generates the `card`/`gallery` variants, writes through the storage abstraction and enforces exactly one cover. Remote fetches go through `App\Libraries\Media\RemoteImageFetcher`, whose SSRF guard lives in `App\Libraries\Http\UrlGuard` (also used to validate webhook `target_url`). MIME is decided by file content, never by extension or client-declared type. `PropertyService` accepts an injected fetcher (`setImageFetcher()`) so tests can exercise URL ingestion without network.
+
+### Geocoding (`app/Libraries/Geo`)
+The integrations' source (Simob) sends **no coordinates**, only a free-text
+address — about half as `RUA X ESQUINA COM RUA Y`, four in ten with just the
+street, one in ten with a house number, and the city's generic CEP for all.
+So roughly 4 in 10 listings land on the exact point and most of the rest on
+the right street; that is the source's ceiling, not a bug to chase.
+Coordinates are computed by `service('geocoder')`, a `ChainGeocoder` of:
+
+1. `CnefeGeocoder` — IBGE's address registry (CNEFE, Census 2022) loaded into
+   `geo_enderecos` per city. Pure DB lookup. Ladder: exact house number →
+   corner (nearest pair of addresses between the two streets, ≤150 m) →
+   neighbouring number → most central address of the street **within the
+   listing's bairro** → rural locality (`LINHA X`) → bairro centre.
+2. `NominatimGeocoder` (OpenStreetMap) — fallback for cities not imported yet
+   and streets opened after the Census. In small towns OSM has no house
+   numbers and returns one point per street, which is what used to stack
+   dozens of pins on the same corner.
+
+Things that are easy to break:
+- **`LogradouroKey::make()` is the only normalizer** and runs on both sides
+  (import and lookup). IBGE writes `PRIMEIRO DE JANEIRO`, the agency `1º DE
+  JANEIRO`; if the two sides normalize differently they stop matching.
+- **The chain is not first-answer-wins.** `bairro`/`cidade` answers mean "street
+  not found", so the next geocoder still gets a try (`GeoPrecisao::basta()`).
+- **Generic street names** (`PROJETADA C`, `SEM DENOMINAÇÃO 2`, `RUA A`) only
+  match exactly; fuzzy-matching them lands the lot in another neighbourhood.
+- **`properties.geo_precisao`** (`GeoPrecisao` constants) is written by whoever
+  computed the coordinate — the sync and the batch — and is in
+  `GUARDED_FIELDS`. A hand-dragged pin sets `coordenadas_manuais` and clears it.
+  The panel shows "Localização aproximada" via `GeoPrecisao::pedeConferencia()`.
+- **Cities import themselves.** The geocoder registers an unknown city in
+  `geo_municipios` as `pendente`; `spark geo:importar-enderecos --pendentes`
+  (cron) downloads it from IBGE and then calls
+  `PropertyGeocodingService::reprocessarCidade()`, which deliberately skips old
+  own-listing coordinates with no `geo_precisao` (could be hand-typed).
+- Tests never hit the network: `CnefeImporter`'s network methods are protected
+  and scripted in tests; the fixture is a real 102-row cut of one city in
+  `tests/_support/fixtures/cnefe/`.
+
+On the public map, listings at the exact same coordinate (units of one
+building) are merged into one "N imóveis" pin before becoming markers
+(`public/assets/js/map-pin-groups.js`, shared by `search_map.php` and
+`home.php`) — cluster bubbles therefore count listings, not markers.
 
 ### Privileged fields
 `PropertyService::GUARDED_FIELDS` lists columns that are in `PropertyModel::$allowedFields` but must never be client-writable (`is_destaque`, `highlight_level`, `is_verified`, `score_qualidade`, counters…). They are stripped in `trySaveProperty()` whenever `$isStaff === false`. Add to this list rather than relying on controllers to filter.

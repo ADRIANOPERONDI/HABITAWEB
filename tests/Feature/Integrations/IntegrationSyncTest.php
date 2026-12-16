@@ -641,6 +641,32 @@ final class IntegrationSyncTest extends HabitawebTestCase
         ]);
     }
 
+    /**
+     * O sync é quem calcula a coordenada, então é ele que registra a precisão
+     * dela — mesmo sendo um campo que nenhum cliente pode escrever.
+     */
+    public function testGravaAPrecisaoDaCoordenadaQueGeocodificou(): void
+    {
+        $tenant      = (new TenantFactory())->create();
+        $service     = new IntegrationService();
+        $integration = $service->findOrCreate((int) $tenant['account']->id, 'simob');
+        $service->saveCredentials($integration, ['base_url' => 'https://203.0.113.10', 'token' => 'x']);
+        $service->saveSettings($integration, ['finalidades' => [1, 2], 'initial_status' => 'ACTIVE', 'import_images' => false]);
+
+        $sync = new IntegrationSyncService(
+            integrationService: new FakeIntegrationService(new FakeConnector([$this->property('100')])),
+            geocoder: new FakeGeocoder(['lat' => -27.5, 'lng' => -52.1, 'precisao' => 'esquina']),
+        );
+
+        $sync->run($service->find((int) $tenant['account']->id, 'simob'));
+
+        $this->seeInDatabase('properties', [
+            'account_id'          => $tenant['account']->id,
+            'geo_precisao'        => 'esquina',
+            'coordenadas_manuais' => false,
+        ]);
+    }
+
     /** Imóvel que já tem coordenada não bate o geocoder de novo a cada atualização. */
     public function testNaoGeocodificaDeNovoQuandoJaTemCoordenada(): void
     {

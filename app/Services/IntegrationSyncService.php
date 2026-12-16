@@ -600,6 +600,9 @@ class IntegrationSyncService
 
         $data['latitude']  = $coordenadas['lat'];
         $data['longitude'] = $coordenadas['lng'];
+        // Sem a precisão o painel não teria como avisar a imobiliária de que
+        // este pino está "em algum ponto da rua" (a origem raramente manda número).
+        $data['geo_precisao'] = $coordenadas['precisao'] ?? null;
         $result->geocoded++;
     }
 

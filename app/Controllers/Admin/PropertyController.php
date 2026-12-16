@@ -59,10 +59,17 @@ class PropertyController extends BaseController
             ]);
         }
 
+        $precisao = $coordenadas['precisao'] ?? null;
+
         return $this->response->setJSON([
             'success'   => true,
             'latitude'  => $coordenadas['lat'],
             'longitude' => $coordenadas['lng'],
+            // O formulário troca o "posição encontrada" por este aviso quando
+            // o ponto é só a rua, o bairro ou a cidade — sem ele o corretor
+            // salvava achando que o pino estava em cima do imóvel.
+            'precisao'  => $precisao,
+            'aviso'     => \App\Libraries\Geo\GeoPrecisao::aviso($precisao),
         ]);
     }
 
@@ -75,6 +82,7 @@ class PropertyController extends BaseController
             'status' => $this->request->getGet('status'),
             'account_type' => $this->request->getGet('account_type'),
             'term'   => $this->request->getGet('term'),
+            'geo'    => $this->request->getGet('geo'),
             'show_deleted' => $this->request->getGet('view') === 'deleted'
         ];
 
