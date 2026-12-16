@@ -55,6 +55,19 @@ final class GeoPrecisao
         return in_array($precisao, self::APROXIMADAS, true);
     }
 
+    /**
+     * O painel deve pedir para a imobiliária conferir este pino? Só quando é
+     * aproximado E ninguém o ajustou à mão — pino arrastado é a palavra final.
+     *
+     * `$manual` aceita o que vier do banco: bool pelo model, 't'/'f' cru do Postgres.
+     */
+    public static function pedeConferencia(?string $precisao, mixed $manual): bool
+    {
+        $ajustadoAMao = $manual === true || $manual === 't' || $manual === 1 || $manual === '1';
+
+        return self::ehAproximada($precisao) && ! $ajustadoAMao;
+    }
+
     /** Texto do aviso no painel, ou null quando não há o que avisar. */
     public static function aviso(?string $precisao): ?string
     {

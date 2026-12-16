@@ -847,6 +847,14 @@ class PropertyService
             } elseif (!isset($filters['status'])) {
                 $builder->where('properties.status', 'ACTIVE');
             }
+
+            // Painel: imoveis cujo pino o geocoder nao conseguiu por em cima do
+            // endereco e que ninguem ajustou a mao. So no ramo interno — na
+            // busca publica a precisao do pino nao e criterio de nada.
+            if (($filters['geo'] ?? '') === 'aproximada') {
+                $builder->where('properties.coordenadas_manuais', false)
+                        ->whereIn('properties.geo_precisao', \App\Libraries\Geo\GeoPrecisao::APROXIMADAS);
+            }
         }
 
         if (isset($filters['account_id'])) {

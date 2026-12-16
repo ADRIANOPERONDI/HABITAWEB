@@ -1446,6 +1446,20 @@ $(document).ready(function() {
         marcarPosicao(defaultLat, defaultLng);
     }
 
+    // Pino que o geocoder so conseguiu por na rua, no bairro ou na cidade (a
+    // origem das integracoes quase nunca manda numero). Avisa ja na abertura,
+    // que e quando a imobiliaria pode arrastar para o lugar certo.
+    var avisoPrecisao = <?= json_encode(
+        \App\Libraries\Geo\GeoPrecisao::pedeConferencia($property->geo_precisao ?? null, $property->coordenadas_manuais ?? false)
+            ? \App\Libraries\Geo\GeoPrecisao::aviso($property->geo_precisao)
+            : null,
+        JSON_UNESCAPED_UNICODE | JSON_HEX_TAG | JSON_HEX_AMP | JSON_HEX_APOS | JSON_HEX_QUOT
+    ) ?>;
+
+    if (temCoordenada && avisoPrecisao) {
+        geocodeStatus('aproximado', avisoPrecisao);
+    }
+
     // Sem endereco localizavel, clicar no mapa tambem serve pra marcar.
     map.on('click', function (e) {
         marcarPosicao(e.latlng.lat, e.latlng.lng);
@@ -1513,7 +1527,11 @@ $(document).ready(function() {
 
                 if (r && r.success) {
                     updateMap(r.latitude, r.longitude);
-                    geocodeStatus('ok');
+                    if (r.aviso) {
+                        geocodeStatus('aproximado', r.aviso);
+                    } else {
+                        geocodeStatus('ok');
+                    }
                 } else {
                     geocodeStatus('nao-encontrado', r && r.message);
                 }
@@ -1537,22 +1555,32 @@ $(document).ready(function() {
         var el = $('#geocode-status');
 
         if (estado === 'buscando') {
-            el.html('<span class="spinner-border spinner-border-sm me-1"></span> Localizando endereço no mapa...').removeClass('text-danger text-success').addClass('text-muted');
+            el.html('<span class="spinner-border spinner-border-sm me-1"></span> Localizando endereço no mapa...').removeClass('text-danger text-success text-warning-emphasis').addClass('text-muted');
             return;
         }
 
         if (estado === 'manual') {
-            el.html('<i class="fa-solid fa-thumbtack me-1"></i> Posição marcada à mão. Não será recalculada automaticamente.').removeClass('text-danger text-muted').addClass('text-success');
+            el.html('<i class="fa-solid fa-thumbtack me-1"></i> Posição marcada à mão. Não será recalculada automaticamente.').removeClass('text-danger text-muted text-warning-emphasis').addClass('text-success');
             return;
         }
 
         if (estado === 'ok') {
-            el.html('<i class="fa-solid fa-location-dot me-1"></i> Posição encontrada. Confira e arraste o pino se precisar ajustar.').removeClass('text-danger text-muted').addClass('text-success');
+            el.html('<i class="fa-solid fa-location-dot me-1"></i> Posição encontrada. Confira e arraste o pino se precisar ajustar.').removeClass('text-danger text-muted text-warning-emphasis').addClass('text-success');
+            return;
+        }
+
+        // Achou, mas nao em cima do imovel: nem sucesso nem erro. O texto vem
+        // do servidor (GeoPrecisao::aviso) e nunca de entrada do usuario.
+        if (estado === 'aproximado') {
+            el.empty()
+              .append('<i class="fa-solid fa-location-crosshairs me-1"></i> ')
+              .append(document.createTextNode(mensagem))
+              .removeClass('text-danger text-muted text-success').addClass('text-warning-emphasis');
             return;
         }
 
         el.html('<i class="fa-solid fa-triangle-exclamation me-1"></i> ' + (mensagem || 'Não foi possível localizar. Arraste o pino no mapa para marcar a posição.'))
-          .removeClass('text-muted text-success').addClass('text-danger');
+          .removeClass('text-muted text-success text-warning-emphasis').addClass('text-danger');
     }
 
     // Sincronização manual (Inputs -> Mapa)
