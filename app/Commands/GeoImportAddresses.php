@@ -41,6 +41,18 @@ class GeoImportAddresses extends BaseCommand
 
     public function run(array $params)
     {
+        // Código novo com banco antigo (deploy sem `migrate`): sem esta checagem
+        // o comando morria com "Call to a member function getFirstRow() on
+        // bool", que não diz a ninguém o que fazer. `false` = sem cache: a
+        // lista de tabelas em cache é justamente a de antes da migration.
+        $db = \Config\Database::connect();
+
+        if (! $db->tableExists('geo_municipios', false) || ! $db->tableExists('geo_enderecos', false)) {
+            CLI::error('As tabelas da base de endereços ainda não existem. Rode `php spark migrate` e tente de novo.');
+
+            return EXIT_ERROR;
+        }
+
         $maxMb    = (int) ($this->valor($params, 'max-mb') ?? CnefeImporter::MAX_MB_PADRAO);
         $importer = $this->importer(max(1, $maxMb));
 
