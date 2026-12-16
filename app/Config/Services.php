@@ -149,6 +149,22 @@ class Services extends BaseService
         return new \App\Libraries\Geo\NominatimGeocoder();
     }
 
+    /**
+     * Importador da base de endereços do IBGE. Service para o teste de
+     * `spark geo:importar-enderecos` trocar por dublê sem rede.
+     */
+    public static function cnefeImporter(?int $maxMb = null, $getShared = true): \App\Libraries\Geo\Cnefe\CnefeImporter
+    {
+        if ($getShared) {
+            return static::getSharedInstance('cnefeImporter', $maxMb);
+        }
+
+        return new \App\Libraries\Geo\Cnefe\CnefeImporter(
+            null,
+            $maxMb ?? \App\Libraries\Geo\Cnefe\CnefeImporter::MAX_MB_PADRAO,
+        );
+    }
+
     private static function buildStorage(bool $public, string $localBaseDir): \App\Libraries\Storage\StorageInterface
     {
         $local = new \App\Libraries\Storage\LocalStorage($localBaseDir, $public);

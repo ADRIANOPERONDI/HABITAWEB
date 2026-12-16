@@ -1,0 +1,128 @@
+<?php
+
+namespace App\Commands;
+
+use App\Libraries\Geo\Cnefe\CnefeImporter;
+use App\Models\GeoMunicipioModel;
+use CodeIgniter\CLI\BaseCommand;
+use CodeIgniter\CLI\CLI;
+
+/**
+ * Importa a base de endereços do IBGE (CNEFE) de uma cidade.
+ *
+ * É o que dá ao geocoder número de porta, esquina e linha rural — coisas que
+ * o OpenStreetMap não tem em cidade pequena. Sem a cidade importada o
+ * CnefeGeocoder não responde nada e a geocodificação cai no Nominatim.
+ *
+ * Uso:
+ *   php spark geo:importar-enderecos --pendentes                       # cron: as cidades que o geocoder pediu
+ *   php spark geo:importar-enderecos --cidade "Chapecó" --uf SC        # uma cidade, agora
+ *   php spark geo:importar-enderecos --cidade "X" --uf SC --arquivo /caminho/4200000_X.zip
+ *   php spark geo:importar-enderecos --cidade "Curitiba" --uf PR --max-mb 200
+ *
+ * `--pendentes` é seguro de rodar com frequência: cada cidade é reservada com
+ * um UPDATE condicional (GeoMunicipioModel::reservar), então duas passadas não
+ * baixam o mesmo arquivo, e a que falha só volta para a fila no dia seguinte.
+ */
+class GeoImportAddresses extends BaseCommand
+{
+    protected $group       = 'Portal';
+    protected $name        = 'geo:importar-enderecos';
+    protected $description = 'Importa a base de endereços do IBGE (CNEFE) usada na geocodificação.';
+    protected $options     = [
+        '--pendentes' => 'Importa as cidades que estão na fila (modo cron).',
+        '--cidade'    => 'Nome da cidade.',
+        '--uf'        => 'UF da cidade (2 letras).',
+        '--arquivo'   => 'Zip do IBGE já baixado, em vez de buscar na rede.',
+        '--limite'    => 'Máximo de cidades por execução no modo --pendentes (default 3).',
+        '--max-mb'    => 'Tamanho máximo do zip a importar (default ' . CnefeImporter::MAX_MB_PADRAO . ').',
+    ];
+
+    public function run(array $params)
+    {
+        $maxMb    = (int) ($this->valor($params, 'max-mb') ?? CnefeImporter::MAX_MB_PADRAO);
+        $importer = $this->importer(max(1, $maxMb));
+
+        if ($this->flag($params, 'pendentes')) {
+            return $this->importarFila($importer, (int) ($this->valor($params, 'limite') ?? 3));
+        }
+
+        $cidade = $this->valor($params, 'cidade');
+        $uf     = $this->valor($params, 'uf');
+
+        if ($cidade === null || $uf === null) {
+            CLI::error('Informe --cidade e --uf, ou use --pendentes.');
+
+            return EXIT_ERROR;
+        }
+
+        $arquivo   = $this->valor($params, 'arquivo');
+        $resultado = $arquivo !== null
+            ? $importer->importarArquivo($cidade, $uf, $arquivo)
+            : $importer->importarCidade($cidade, $uf);
+
+        $this->relatar($cidade . '/' . strtoupper($uf), $resultado);
+
+        return $resultado['ok'] ? EXIT_SUCCESS : EXIT_ERROR;
+    }
+
+    private function importarFila(CnefeImporter $importer, int $limite): int
+    {
+        $fila = (new GeoMunicipioModel())->fila($limite);
+
+        if ($fila === []) {
+            // No cron, fila vazia é o resultado esperado — não é erro.
+            CLI::write('Nada a importar: nenhuma cidade na fila.', 'green');
+
+            return EXIT_SUCCESS;
+        }
+
+        foreach ($fila as $municipio) {
+            $this->relatar(
+                $municipio->cidade_key . '/' . $municipio->uf,
+                $importer->importarCidade($municipio->cidade_key, $municipio->uf),
+            );
+        }
+
+        // Uma cidade que falhou não é falha do cron: ela fica marcada e volta
+        // para a fila no dia seguinte.
+        return EXIT_SUCCESS;
+    }
+
+    /**
+     * @param array{ok: bool, status: string, total: int, mensagem: string} $resultado
+     */
+    private function relatar(string $rotulo, array $resultado): void
+    {
+        CLI::write(
+            sprintf('%s: %s', $rotulo, $resultado['mensagem']),
+            $resultado['ok'] ? 'green' : 'red',
+        );
+    }
+
+    /**
+     * Service para o teste do comando trocar por dublê: command() não deixa
+     * injetar por construtor.
+     */
+    private function importer(int $maxMb): CnefeImporter
+    {
+        return service('cnefeImporter', $maxMb);
+    }
+
+    /** Lê das duas fontes — ver GeocodeProperties::flag(). */
+    private function flag(array $params, string $nome): bool
+    {
+        return CLI::getOption($nome) !== null || array_key_exists($nome, $params);
+    }
+
+    private function valor(array $params, string $nome): ?string
+    {
+        $daCli = CLI::getOption($nome);
+
+        if ($daCli !== null && $daCli !== true) {
+            return (string) $daCli;
+        }
+
+        return isset($params[$nome]) && $params[$nome] !== true ? (string) $params[$nome] : null;
+    }
+}
